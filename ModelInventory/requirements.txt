@@ -1,9 +1,11 @@
+```text
 # ==== Core framework ====
 streamlit==1.39.0
 
 # ==== Data handling ====
 pandas==2.2.2
 numpy==1.26.4
+pyarrow==18.1.0
 
 # ==== Visualization ====
 plotly==5.24.0
@@ -26,3 +28,4 @@ requests==2.32.3
 
 # ==== Misc / helper ====
 pytz==2024.1
+```
