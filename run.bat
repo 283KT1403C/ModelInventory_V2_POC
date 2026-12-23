@@ -1,4 +1,3 @@
-```bat
 @echo off
 setlocal
 title Model Inventory V2
@@ -122,4 +121,3 @@ echo Please install Python 3.12 and try again.
 echo.
 pause
 exit /b 1
-```

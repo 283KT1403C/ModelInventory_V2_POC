@@ -1,4 +1,3 @@
-```text
 # ==== Core framework ====
 streamlit==1.39.0
 
@@ -23,9 +22,8 @@ PyPDF2==3.0.1
 python-dateutil==2.9.0.post0
 
 # ==== Web / deployment ====
-pyngrok==7.1.6     # optional: nếu bạn chia sẻ qua link ngrok
+pyngrok==7.1.6
 requests==2.32.3
 
 # ==== Misc / helper ====
 pytz==2024.1
-```
