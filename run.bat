@@ -93,6 +93,13 @@ if errorlevel 1 (
 )
 
 REM ==========================================
+if not defined MODEL_INVENTORY_DB_PATH set "MODEL_INVENTORY_DB_PATH=%PROJECT_ROOT%ModelInventory\v2\data\model_inventory_prod.db"
+"%VENV_PYTHON%" "%PROJECT_ROOT%ModelInventory\v2\scripts\setup_db.py" --clean --db "%MODEL_INVENTORY_DB_PATH%"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
+
 REM LAUNCH APPLICATION
 REM ==========================================
 echo.

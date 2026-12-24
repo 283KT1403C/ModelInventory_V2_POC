@@ -2,25 +2,11 @@
 from datetime import date, datetime
 import pandas as pd
 import streamlit as st
-from ..db import q, execute, now, get_units, VALIDATION_TYPES, VALIDATION_RESULTS, PLAN_STATUSES, calculate_next_validation
+from ..db import q, execute, now, get_units, VALIDATION_TYPES, VALIDATION_RESULTS, calculate_next_validation
 from .auth_v2 import require_admin
 
-from datetime import date, datetime
 
-import pandas as pd
-import streamlit as st
 
-from ..db import (
-    q,
-    execute,
-    now,
-    get_models,
-    get_units,
-    VALIDATION_TYPES,
-    VALIDATION_RESULTS,
-    PLAN_STATUSES,
-    calculate_next_validation,
-)
 
 # st.warning("TEST: validation_v2.py ĐANG ĐƯỢC LOAD")
 
@@ -120,9 +106,10 @@ def suggested_next(model_version_id, base_date=None):
     r=q('SELECT m.risk_level,mv.implementation_date FROM model_versions mv JOIN models m ON m.model_id=mv.model_id WHERE mv.model_version_id=?',(model_version_id,),one=True)
     if not r: return None
     if base_date: return calculate_next_validation(norm_date(base_date),r['risk_level'])
-    h=q('''SELECT validation_end_date,validation_start_date FROM validation_history
-           WHERE model_version_id=? ORDER BY validation_start_date DESC,validation_id DESC LIMIT 1''',(model_version_id,),one=True)
-    base=(h.get('validation_end_date') or h.get('validation_start_date')) if h else r.get('implementation_date')
+    from ..services import latest_valid_validation
+    mv=q('SELECT model_id FROM model_versions WHERE model_version_id=?',(model_version_id,),one=True)
+    v=latest_valid_validation(mv['model_id'])
+    base=v['d'] if v else r.get('implementation_date')
     return calculate_next_validation(base,r['risk_level']) if base else None
 
 
@@ -138,6 +125,10 @@ def save_validation(
     next_validation_estimated,
     validation_id=None,
 ):
+    if validation_id and q("SELECT 1 FROM validation_plan WHERE actual_validation_id=? AND plan_id!=?",
+                           (validation_id, plan_id), one=True):
+        st.error("Hồ sơ kiểm định này đã đóng một kế hoạch khác. Mỗi hồ sơ chỉ đóng được một kế hoạch.")
+        return False
     """
     Tạo mới / cập nhật kỳ kiểm định.
 
@@ -413,11 +404,6 @@ def save_validation(
     # 9. KIỂM TRA ĐỒNG BỘ THỰC SỰ
     # ========================================================
 
-    st.write("DEBUG VALIDATION PLAN:", {
-    "plan_id": plan_id,
-    "validation_id": validation_id,
-    "plan_status": plan_status,
-    })
 
     synced_plan = q(
         """
@@ -528,10 +514,10 @@ def edit(validation_id):
     cur=rev.get(v.get('validator_unit_id'),'-- Chưa xác định --'); names=list(um); unit=st.selectbox('Đơn vị kiểm định',names,index=names.index(cur) if cur in names else 0,key=f'val_edit_unit_{validation_id}')
     c1,c2=st.columns(2)
     try: sd=date.fromisoformat(str(v.get('validation_start_date'))[:10])
-    except: sd=date.today()
+    except Exception: sd=date.today()
     start=c1.date_input('Ngày bắt đầu kiểm định *',sd,key=f'val_edit_start_{validation_id}')
     try: ed=date.fromisoformat(str(v.get('validation_end_date'))[:10]) if v.get('validation_end_date') else start
-    except: ed=start
+    except Exception: ed=start
     end=c2.date_input('Ngày kết thúc kiểm định',ed,key=f'val_edit_end_{validation_id}')
     curres=v.get('validation_result') or 'Xanh'; res=st.selectbox('Kết quả đánh giá mô hình *',VALIDATION_RESULTS,index=VALIDATION_RESULTS.index(curres) if curres in VALIDATION_RESULTS else 0,format_func=result_label,key=f'val_edit_result_{validation_id}')
     report=st.text_input('Mã báo cáo / tài liệu kiểm định',value=v.get('report_document_id') or '',key=f'val_edit_report_{validation_id}')
@@ -539,7 +525,7 @@ def edit(validation_id):
     sug=suggested_next(v['model_version_id'],end)
     if sug: st.info(f'💡 Ngày kiểm định tiếp theo dự kiến: **{fmt_date(sug)}**')
     try: nd=date.fromisoformat(str(v.get('next_validation_estimated'))[:10])
-    except: nd=date.fromisoformat(sug) if sug else date.today()
+    except Exception: nd=date.fromisoformat(sug) if sug else date.today()
     nextd=st.date_input('Ngày kiểm định tiếp theo dự kiến',nd,key=f'val_edit_next_{validation_id}')
     if st.button('💾 Lưu kết quả kiểm định',type='primary',use_container_width=True,key=f'val_edit_save_{validation_id}'):
         if not v.get('plan_id'): st.error('Kỳ kiểm định chưa liên kết với Kế hoạch kiểm định.'); return

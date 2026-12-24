@@ -7,7 +7,7 @@ from datetime import date, datetime
 
 from ..db import get_models, q, MODEL_TYPES
 from ..services import dashboard_metrics, plan_rows, attention_models
-from ..config import PRIMARY, SECONDARY, RESULT_COLORS, RISK_LEVELS
+from ..config import RISK_LEVELS
 
 
 # Dashboard V2: presentation layer for the Model Validation overview.
@@ -819,7 +819,7 @@ def get_kpi_snapshot(as_of_year):
     )
     active = int(active_row["n"] or 0) if active_row else 0
 
-    attention_prev = len(attention_models(as_of_year))
+    attention_prev = None  # không có snapshot lịch sử đáng tin cậy
 
     return {
         "total": total,
@@ -837,6 +837,8 @@ def _format_delta(current, previous):
     - html_delta: dòng '▲ 5 (11,4%)' hoặc '▼ 2 (8,3%)' hoặc '— 0 (0,0%)'
     - html_compare: dòng 'So với năm {year}: {previous}'
     """
+    if previous is None:
+        return "<span>Chưa có dữ liệu kỳ trước</span>", "—"
     current = int(current or 0)
     previous = int(previous or 0)
     delta = current - previous
@@ -1523,7 +1525,8 @@ def render_recommendations_summary():
                 "Số lượng": [int(values[s] or 0) for s, _ in status_order],
             }
         )
-        chart_df = chart_df[chart_df["Số lượng"] > 0]
+        # "Quá hạn" là cảnh báo chồng lên trạng thái gốc: không đưa vào biểu đồ để tránh đếm trùng
+        chart_df = chart_df[(chart_df["Số lượng"] > 0) & (chart_df["Trạng thái"] != "Quá hạn")]
 
         fig = px.pie(
             chart_df,

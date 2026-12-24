@@ -289,8 +289,6 @@ def execute(sql, params=()):
     finally: con.close()
 
 
-def upsert(sql, params=()):
-    return execute(sql, params)
 
 
 def now(): return datetime.now().isoformat(timespec='seconds')
@@ -368,130 +366,10 @@ def get_recommendations(model_id): return q('SELECT * FROM recommendations WHERE
 # DASHBOARD DATA FUNCTIONS
 # ============================================================
 
-def dashboard_kpi(year=None):
-    """
-    Tổng hợp các KPI chính cho Dashboard.
-    """
-    if year is None:
-        year = date.today().year
-
-    total_models = q("""
-        SELECT COUNT(*) AS cnt
-        FROM models
-    """, one=True)['cnt']
-
-    risk_counts = q("""
-        SELECT risk_level, COUNT(*) AS cnt
-        FROM models
-        GROUP BY risk_level
-    """)
-
-    risk_map = {1: 0, 2: 0, 3: 0}
-
-    for r in risk_counts:
-        risk_map[int(r['risk_level'])] = r['cnt']
-
-    plan_total = q("""
-        SELECT COUNT(*) AS cnt
-        FROM validation_plan
-        WHERE plan_year = ?
-    """, (year,), one=True)['cnt']
-
-    plan_completed = q("""
-        SELECT COUNT(*) AS cnt
-        FROM validation_plan
-        WHERE plan_year = ?
-          AND status = 'Đã hoàn thành'
-    """, (year,), one=True)['cnt']
-
-    plan_in_progress = q("""
-        SELECT COUNT(*) AS cnt
-        FROM validation_plan
-        WHERE plan_year = ?
-          AND status = 'Đang thực hiện'
-    """, (year,), one=True)['cnt']
-
-    plan_not_started = q("""
-        SELECT COUNT(*) AS cnt
-        FROM validation_plan
-        WHERE plan_year = ?
-          AND status = 'Chưa bắt đầu'
-    """, (year,), one=True)['cnt']
-
-    completion_rate = (
-        plan_completed / plan_total * 100
-        if plan_total > 0 else 0
-    )
-
-    return {
-        'total_models': total_models,
-        'risk_1': risk_map[1],
-        'risk_2': risk_map[2],
-        'risk_3': risk_map[3],
-        'plan_total': plan_total,
-        'plan_completed': plan_completed,
-        'plan_in_progress': plan_in_progress,
-        'plan_not_started': plan_not_started,
-        'completion_rate': completion_rate
-    }
 
 
-def dashboard_validation_progress(year=None):
-    """
-    Tiến độ kế hoạch kiểm định theo loại mô hình.
-    """
-    if year is None:
-        year = date.today().year
-
-    return q("""
-        SELECT
-            m.model_type,
-            COUNT(vp.plan_id) AS total_plan,
-            SUM(
-                CASE
-                    WHEN vp.status = 'Đã hoàn thành'
-                    THEN 1 ELSE 0
-                END
-            ) AS completed,
-            SUM(
-                CASE
-                    WHEN vp.status = 'Đang thực hiện'
-                    THEN 1 ELSE 0
-                END
-            ) AS in_progress,
-            SUM(
-                CASE
-                    WHEN vp.status = 'Chưa bắt đầu'
-                    THEN 1 ELSE 0
-                END
-            ) AS not_started
-        FROM validation_plan vp
-        JOIN models m
-            ON m.model_id = vp.model_id
-        WHERE vp.plan_year = ?
-        GROUP BY m.model_type
-        ORDER BY m.model_type
-    """, (year,))
 
 
-def dashboard_monthly_plan(year=None):
-    """
-    Số mô hình dự kiến kiểm định theo các tháng
-    còn lại của năm.
-    """
-    if year is None:
-        year = date.today().year
-
-    return q("""
-        SELECT
-            CAST(substr(vp.planned_validation_date, 6, 2) AS INTEGER)
-                AS month_num,
-            COUNT(*) AS model_count
-        FROM validation_plan vp
-        WHERE vp.plan_year = ?
-        GROUP BY month_num
-        ORDER BY month_num
-    """, (year,))
 
 
 def dashboard_validation_results():
@@ -524,194 +402,130 @@ def dashboard_validation_results():
     """)
 
 
-def dashboard_result_summary():
-    """
-    Tổng hợp Xanh/Vàng/Đỏ theo kết quả kiểm định gần nhất.
-    """
-    rows = dashboard_validation_results()
-
-    summary = {
-        'Xanh': 0,
-        'Vàng': 0,
-        'Đỏ': 0
-    }
-
-    for r in rows:
-        result = r['validation_result']
-
-        if result in summary:
-            summary[result] += 1
-
-    return summary
 
 
-def dashboard_recommendation_summary():
-    """
-    Tổng hợp tình trạng khuyến nghị.
-    """
-    rows = q("""
-        SELECT
-            status,
-            COUNT(*) AS cnt
-        FROM recommendations
-        GROUP BY status
-    """)
-
-    result = {
-        'Chưa bắt đầu': 0,
-        'Đang thực hiện': 0,
-        'Đã hoàn thành': 0
-    }
-
-    for r in rows:
-        if r['status'] in result:
-            result[r['status']] = r['cnt']
-
-    return result
 
 
-def dashboard_attention_models(year=None):
-    """
-    Danh sách mô hình cần chú ý.
-
-    Tiêu chí:
-    1. Kế hoạch kiểm định quá hạn nhưng chưa hoàn thành.
-    2. Kết quả kiểm định gần nhất là Đỏ.
-    3. Có khuyến nghị mức độ Cao chưa hoàn thành.
-    4. Có khuyến nghị đã quá hạn.
-    5. Kế hoạch kiểm định trong vòng 30 ngày.
-    """
-    if year is None:
-        year = date.today().year
-
-    today = date.today()
-
-    models = get_models()
-    attention = []
-
-    for m in models:
-
-        reasons = []
-        due_dates = []
-
-        # ----------------------------------------------------
-        # 1. Kiểm tra kế hoạch kiểm định
-        # ----------------------------------------------------
-        plans = q("""
-            SELECT *
-            FROM validation_plan
-            WHERE model_id = ?
-              AND plan_year = ?
-            ORDER BY planned_validation_date
-        """, (m['model_id'], year))
-
-        for p in plans:
-
-            if p['planned_validation_date']:
-                try:
-                    planned_date = date.fromisoformat(
-                        str(p['planned_validation_date'])[:10]
-                    )
-
-                    if (
-                        planned_date < today
-                        and p['status'] != 'Đã hoàn thành'
-                    ):
-                        reasons.append('Kế hoạch kiểm định quá hạn')
-                        due_dates.append(planned_date)
-
-                    elif (
-                        today <= planned_date
-                        and (planned_date - today).days <= 30
-                        and p['status'] != 'Đã hoàn thành'
-                    ):
-                        reasons.append('Sắp đến hạn kiểm định')
-                        due_dates.append(planned_date)
-
-                except Exception:
-                    pass
-
-        # ----------------------------------------------------
-        # 2. Kết quả kiểm định gần nhất
-        # ----------------------------------------------------
-        validation = get_latest_validation(m['model_id'])
-
-        if validation:
-            if validation['validation_result'] == 'Đỏ':
-                reasons.append('Kết quả kiểm định Đỏ')
-
-        # ----------------------------------------------------
-        # 3. Kiểm tra recommendations
-        # ----------------------------------------------------
-        recommendations = get_recommendations(m['model_id'])
-
-        for rec in recommendations:
-
-            if rec['status'] != 'Đã hoàn thành':
-
-                if rec['recommendation_level'] == 'Cao':
-                    reasons.append('Khuyến nghị mức độ Cao')
-
-                if rec['due_date']:
-                    try:
-                        due = date.fromisoformat(
-                            str(rec['due_date'])[:10]
-                        )
-
-                        if due < today:
-                            reasons.append('Khuyến nghị quá hạn')
-                            due_dates.append(due)
-
-                    except Exception:
-                        pass
-
-        # ----------------------------------------------------
-        # 4. Loại bỏ trùng lý do
-        # ----------------------------------------------------
-        reasons = list(dict.fromkeys(reasons))
-
-        if reasons:
-
-            earliest_due = None
-
-            if due_dates:
-                earliest_due = min(due_dates).isoformat()
-
-            attention.append({
-                'model_id': m['model_id'],
-                'model_name': m['model_name'],
-                'model_type': m['model_type'],
-                'risk_level': m['risk_level'],
-                'reasons': ' / '.join(reasons),
-                'due_date': earliest_due
-            })
-
-    return attention
 
 
-def dashboard_plan_by_remaining_months(year=None):
-    """
-    Chi tiết kế hoạch kiểm định trong các tháng còn lại.
-    """
-    if year is None:
-        year = date.today().year
 
-    today = date.today()
+# Một hồ sơ kiểm định chỉ đóng một kế hoạch; hoàn thành phải có hồ sơ.
+_DONE = "WHEN NEW.status='Đã hoàn thành' AND NEW.actual_validation_id IS NULL BEGIN SELECT RAISE(ABORT,'Thiếu hồ sơ kiểm định thực tế'); END;"
+INTEGRITY_SQL = f"""
+CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_validation ON validation_plan(actual_validation_id) WHERE actual_validation_id IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS trg_plan_done_i BEFORE INSERT ON validation_plan {_DONE}
+CREATE TRIGGER IF NOT EXISTS trg_plan_done_u BEFORE UPDATE ON validation_plan {_DONE}
+"""
 
-    return q("""
-        SELECT
-            vp.plan_id,
-            vp.model_id,
-            m.model_name,
-            m.model_type,
-            m.risk_level,
-            vp.planned_validation_date,
-            vp.status
-        FROM validation_plan vp
-        JOIN models m
-            ON m.model_id = vp.model_id
-        WHERE vp.plan_year = ?
-          AND vp.status != 'Đã hoàn thành'
-          AND vp.planned_validation_date >= ?
-        ORDER BY vp.planned_validation_date
-    """, (year, today.isoformat()))
+_PWD_COLS = {'password', 'must_change_password', 'failed_attempts', 'locked_until', 'updated_at'}
+
+
+def user_authorizer(action, table, column, *_):
+    """RBAC tầng dữ liệu: role User chỉ đọc, ghi log và đổi mật khẩu."""
+    if action == sqlite3.SQLITE_INSERT and table != 'tracklog':
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_DELETE:
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_UPDATE and not (table == 'users' and column in _PWD_COLS):
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
+def current_role():
+    try:
+        import streamlit as st
+        return st.session_state.get('role')
+    except Exception:
+        return None
+
+
+_raw_connect = connect
+
+
+def connect(db_path=None):
+    con = _raw_connect(db_path)
+    con.create_function("app_user", 0, current_user)
+    if current_role() == 'User':
+        con.set_authorizer(user_authorizer)
+    return con
+
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_models_insert AFTER INSERT ON models BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'INSERT models',NEW.model_id,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_models_update AFTER UPDATE ON models BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'UPDATE models',NEW.model_id,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_model_versions_insert AFTER INSERT ON model_versions BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'INSERT model_versions',NEW.model_id,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_model_versions_update AFTER UPDATE ON model_versions BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'UPDATE model_versions',NEW.model_id,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_validation_plan_insert AFTER INSERT ON validation_plan BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'INSERT validation_plan',NEW.model_id,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_validation_plan_update AFTER UPDATE ON validation_plan BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'UPDATE validation_plan',NEW.model_id,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_validation_history_insert AFTER INSERT ON validation_history BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'INSERT validation_history',NULL,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_validation_history_update AFTER UPDATE ON validation_history BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'UPDATE validation_history',NULL,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_recommendations_insert AFTER INSERT ON recommendations BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'INSERT recommendations',NEW.model_id,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_recommendations_update AFTER UPDATE ON recommendations BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'UPDATE recommendations',NEW.model_id,datetime('now','localtime'),'id=' || NEW.rowid); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_users_insert AFTER INSERT ON users BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'INSERT users',NULL,datetime('now','localtime'),'id=' || NEW.username); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_users_update AFTER UPDATE OF role,full_name,password ON users BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'UPDATE users',NULL,datetime('now','localtime'),'id=' || NEW.username); END;
+"""
+INTEGRITY_SQL += """CREATE TRIGGER IF NOT EXISTS audit_plan_date AFTER UPDATE OF planned_validation_date ON validation_plan
+WHEN OLD.planned_validation_date IS NOT NEW.planned_validation_date BEGIN
+INSERT INTO tracklog(username,action,model_id,timestamp,details) VALUES(app_user(),'ĐIỀU CHỈNH NGÀY KẾ HOẠCH',NEW.model_id,datetime('now','localtime'),
+'plan_id=' || NEW.plan_id || ': ' || IFNULL(OLD.planned_validation_date,'') || ' -> ' || IFNULL(NEW.planned_validation_date,'') || '; lý do: ' || IFNULL(NEW.plan_adjustment_reason,'')); END;
+"""
+
+
+def current_user():
+    try:
+        import streamlit as st
+        return st.session_state.get("user") or "system"
+    except Exception:
+        return "system"
+
+
+def ensure_integrity():
+    if not is_protected_poc_db():
+        con = _raw_connect()  # DDL hệ thống, không phụ thuộc role đang đăng nhập
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='audit_users_delete'").fetchone():
+            con.executescript(INTEGRITY_SQL)
+            audit_values(con)
+        con.close()
+
+
+def audit_values(con):
+    """Ghi giá trị cũ/mới khi sửa và giá trị cũ khi xóa (không ghi mật khẩu)."""
+    for t in ('models', 'model_versions', 'validation_plan', 'validation_history', 'recommendations', 'users'):
+        cols = [r[1] for r in con.execute(f'PRAGMA table_info({t})') if r[1] != 'password']
+        old, new = ("json_object(" + ",".join(f"'{c}',{p}.{c}" for c in cols) + ")" for p in ('OLD', 'NEW'))
+        of = ' OF role,full_name,password' if t == 'users' else ''
+        con.execute(f'DROP TRIGGER IF EXISTS audit_{t}_update')
+        for name, event, detail in ((f'audit_{t}_update', f'UPDATE{of}', f"{old} || ' -> ' || {new}"),
+                                    (f'audit_{t}_delete', 'DELETE', old)):
+            con.execute(f"""CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON {t} BEGIN
+                INSERT INTO tracklog(username,action,model_id,timestamp,details)
+                VALUES(app_user(),'{event.split()[0]} {t}',NULL,datetime('now','localtime'),{detail}); END""")
+    con.commit()
+
+INTEGRITY_SQL += """
+CREATE INDEX IF NOT EXISTS ix_ver_model ON model_versions(model_id);
+CREATE INDEX IF NOT EXISTS ix_hist_ver ON validation_history(model_version_id);
+CREATE INDEX IF NOT EXISTS ix_plan_model ON validation_plan(model_id);
+CREATE INDEX IF NOT EXISTS ix_rec_model ON recommendations(model_id);
+"""

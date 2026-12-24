@@ -1,7 +1,12 @@
 import streamlit as st
 from datetime import date
-from ..db import *
-from .auth_v2 import require_admin
+from ..db import (
+    execute,
+    get_model,
+    get_models,
+    now,
+    q,
+)
 
 
 def show_monitoring():

@@ -13,14 +13,12 @@
 #     trong inventory.py
 # ============================================================
 
-import io
 
 import pandas as pd
 import streamlit as st
 
 from ..db import (
     MODEL_TYPES,
-    RISK_LEVELS,
     get_models,
     get_model,
     get_versions,
@@ -32,7 +30,6 @@ from .inventory import (
     model_form,
     save_model,
     show_edit,
-    create_new_version,
 )
 
 

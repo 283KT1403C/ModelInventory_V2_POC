@@ -88,12 +88,18 @@ st.set_page_config(
 # ============================================================
 
 inject_theme_css()
+from app.responsive import inject_responsive_css
+inject_responsive_css()
 
 # ============================================================
 # 6. INITIALIZE DATABASE
 # ============================================================
 
 init_db()
+from app.sessions import sync as sync_session
+sync_session()
+from app.db import ensure_integrity
+ensure_integrity()
 
 
 # ============================================================
@@ -1017,3 +1023,6 @@ elif choice == "Cài đặt hệ thống":
         "Các chức năng cấu hình hệ thống "
         "sẽ được hoàn thiện ở bước UI/POC tiếp theo."
     )
+
+from app.extras import render as render_extras
+render_extras(choice, role)

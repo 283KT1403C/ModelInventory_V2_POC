@@ -161,6 +161,15 @@ def login():
 
 
 def logout():
+    if st.session_state.get("user"):
+        with st.sidebar.expander("Đổi mật khẩu"):
+            o = st.text_input("Mật khẩu hiện tại", type="password", key="pw_old")
+            n = st.text_input("Mật khẩu mới", type="password", key="pw_new")
+            if st.button("Lưu", key="pw_save"):
+                u = st.session_state["user"]
+                u = u["username"] if isinstance(u, dict) else u
+                ok, msg = change_password(u, o, n)
+                (st.success if ok else st.error)(msg)
     if st.session_state.get("user") and st.sidebar.button("Đăng xuất", use_container_width=True, key="logout_submit"):
         username = st.session_state.get("user")
         con = connect()
@@ -168,6 +177,8 @@ def logout():
             _write_auth_log(con, username, "LOGOUT", "Đăng xuất chủ động")
         finally:
             con.close()
+        from ..sessions import revoke
+        revoke(st.session_state.get("_token"))
         st.session_state.clear()
         st.rerun()
 
@@ -176,3 +187,22 @@ def require_admin():
     if st.session_state.get("role") != "Admin":
         st.error("Bạn không có quyền thực hiện thao tác này.")
         st.stop()
+
+
+def change_password(username, old, new, db_path=None):
+    from ..security import hash_password, validate_password_policy
+    ok, msg = validate_password_policy(new)
+    if not ok:
+        return False, msg
+    con = connect(db_path)
+    try:
+        row = con.execute("SELECT password FROM users WHERE username=?", (username,)).fetchone()
+        if not row or not verify_password(old, row["password"]):
+            return False, "Mật khẩu hiện tại không đúng."
+        con.execute("UPDATE users SET password=?, must_change_password=0 WHERE username=?",
+                    (hash_password(new), username))
+        con.commit()
+        _write_auth_log(con, username, "CHANGE_PASSWORD", db_path=db_path)
+        return True, "Đã đổi mật khẩu."
+    finally:
+        con.close()
