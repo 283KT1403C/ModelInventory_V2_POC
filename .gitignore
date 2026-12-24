@@ -27,3 +27,18 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.bak
+
+# Databases & backups (never commit POC/TEST/PROD databases)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups/
+data/backups/
+data/prod/
+ModelInventory/v2/data/*.db
+ModelInventory/v2/data/*.db-wal
+ModelInventory/v2/data/*.db-shm
+ModelInventory/v2/data/backups/
+ModelInventory/v2/data/prod/

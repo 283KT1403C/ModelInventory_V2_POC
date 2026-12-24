@@ -1,9 +1,13 @@
+import os
 import sqlite3
 from pathlib import Path
 from datetime import datetime, date
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-DB_PATH = BASE_DIR / 'data' / 'model_inventory_v21_poc.db'
+DEFAULT_POC_DB_PATH = (BASE_DIR / 'data' / 'model_inventory_v21_poc.db').resolve()
+_ENV_DB_PATH = os.environ.get('MODEL_INVENTORY_DB_PATH', '').strip()
+DB_PATH = Path(_ENV_DB_PATH).expanduser().resolve() if _ENV_DB_PATH else DEFAULT_POC_DB_PATH
+APP_ENV = os.environ.get('APP_ENV', 'development').strip().lower()
 
 MODEL_TYPES = [
     'Rủi ro tín dụng – IRB',
@@ -24,7 +28,7 @@ LIFECYCLE_STAGES = [
     'Phê duyệt mô hình', 'Triển khai hệ thống', 'Sử dụng mô hình',
     'Giám sát mô hình', 'Ngừng/Dừng sử dụng mô hình'
 ]
-VALIDATION_TYPES = ['Kiểm định ban đầu', 'Kiểm định định kỳ']
+VALIDATION_TYPES = ['Kiểm định ban đầu', 'Kiểm định định kỳ', 'Kiểm định đột xuất']
 VALIDATION_RESULTS = ['Xanh', 'Vàng', 'Đỏ']
 PLAN_STATUSES = ['Chưa bắt đầu', 'Đang thực hiện', 'Đã hoàn thành', 'Quá hạn', 'Hủy/Điều chỉnh']
 REC_STATUSES = ['Chưa bắt đầu', 'Đang thực hiện', 'Đã hoàn thành']
@@ -32,23 +36,39 @@ REC_LEVELS = ['Cao', 'Trung bình', 'Thấp']
 USAGE_FREQUENCIES = ['Hàng ngày', 'Hàng tháng', 'Hàng quý', 'Hàng năm']
 
 
-def connect():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+def get_db_path():
+    """Trả về đường dẫn DB hiện hành (tôn trọng gán động db.DB_PATH khi test)."""
+    return Path(DB_PATH).resolve()
+
+
+def is_protected_poc_db(path=None):
+    target = Path(path).resolve() if path is not None else get_db_path()
+    return target == DEFAULT_POC_DB_PATH
+
+
+def get_table_columns(con, table_name):
+    rows = con.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+    return {row[1] for row in rows}
+
+
+def connect(db_path=None):
+    target = Path(db_path).resolve() if db_path is not None else get_db_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
 
     con = sqlite3.connect(
-        DB_PATH,
-        check_same_thread=False
+        target,
+        check_same_thread=False,
+        timeout=10.0,
     )
 
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
+    con.execute("PRAGMA busy_timeout = 10000")
 
     return con
 
 
-def init_db():
-    con = connect(); cur = con.cursor()
-    cur.executescript('''
+CANONICAL_SCHEMA_SQL = '''
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS units (
         unit_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,6 +80,10 @@ def init_db():
         role TEXT NOT NULL CHECK(role IN ('Admin','User')),
         full_name TEXT,
         unit_id INTEGER,
+        must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1)),
+        failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK(failed_attempts >= 0),
+        locked_until TEXT,
+        updated_at TEXT,
         FOREIGN KEY(unit_id) REFERENCES units(unit_id)
     );
     CREATE TABLE IF NOT EXISTS models (
@@ -70,11 +94,21 @@ def init_db():
         owner_unit_id INTEGER,
         validator_unit_id INTEGER,
         current_version_id INTEGER,
-        lifecycle_stage TEXT NOT NULL,
+        lifecycle_stage TEXT NOT NULL CHECK(lifecycle_stage IN (
+            'Lập kế hoạch phát triển mô hình',
+            'Xây dựng mô hình',
+            'Kiểm định mô hình lần đầu',
+            'Phê duyệt mô hình',
+            'Triển khai hệ thống',
+            'Sử dụng mô hình',
+            'Giám sát mô hình',
+            'Ngừng/Dừng sử dụng mô hình'
+        )),
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(owner_unit_id) REFERENCES units(unit_id),
-        FOREIGN KEY(validator_unit_id) REFERENCES units(unit_id)
+        FOREIGN KEY(validator_unit_id) REFERENCES units(unit_id),
+        FOREIGN KEY(current_version_id) REFERENCES model_versions(model_version_id) ON DELETE SET NULL
     );
     CREATE TABLE IF NOT EXISTS model_versions (
         model_version_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,11 +143,15 @@ def init_db():
     CREATE TABLE IF NOT EXISTS validation_history (
         validation_id INTEGER PRIMARY KEY AUTOINCREMENT,
         model_version_id INTEGER NOT NULL,
-        validation_type TEXT NOT NULL,
+        validation_type TEXT NOT NULL CHECK(validation_type IN (
+            'Kiểm định ban đầu',
+            'Kiểm định định kỳ',
+            'Kiểm định đột xuất'
+        )),
         validator_unit_id INTEGER,
         validation_start_date TEXT,
         validation_end_date TEXT,
-        validation_result TEXT,
+        validation_result TEXT CHECK(validation_result IS NULL OR validation_result IN ('Xanh','Vàng','Đỏ')),
         report_document_id TEXT,
         validation_notes TEXT,
         next_validation_estimated TEXT,
@@ -127,11 +165,12 @@ def init_db():
         model_id TEXT NOT NULL,
         title TEXT NOT NULL,
         detail TEXT,
-        recommendation_level TEXT NOT NULL,
-        status TEXT NOT NULL,
+        recommendation_level TEXT NOT NULL CHECK(recommendation_level IN ('Cao','Trung bình','Thấp')),
+        status TEXT NOT NULL CHECK(status IN ('Chưa bắt đầu','Đang thực hiện','Đã hoàn thành')),
         due_date TEXT,
         completed_date TEXT,
         owner_unit_id INTEGER,
+        recommendation_by TEXT,
         FOREIGN KEY(validation_id) REFERENCES validation_history(validation_id) ON DELETE CASCADE,
         FOREIGN KEY(model_id) REFERENCES models(model_id) ON DELETE CASCADE,
         FOREIGN KEY(owner_unit_id) REFERENCES units(unit_id)
@@ -148,6 +187,7 @@ def init_db():
         proposal TEXT,
         report_document_id TEXT,
         created_at TEXT NOT NULL,
+        UNIQUE(model_version_id, report_period),
         FOREIGN KEY(model_version_id) REFERENCES model_versions(model_version_id) ON DELETE CASCADE
     );
     CREATE TABLE IF NOT EXISTS validation_plan (
@@ -155,7 +195,13 @@ def init_db():
         model_id TEXT NOT NULL,
         plan_year INTEGER NOT NULL,
         planned_validation_date TEXT NOT NULL,
-        status TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN (
+            'Chưa bắt đầu',
+            'Đang thực hiện',
+            'Đã hoàn thành',
+            'Quá hạn',
+            'Hủy/Điều chỉnh'
+        )),
         actual_validation_id INTEGER,
         plan_adjustment_reason TEXT,
         responsible_unit_id INTEGER,
@@ -163,6 +209,7 @@ def init_db():
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         UNIQUE(model_id, plan_year),
+        CHECK(status != 'Đã hoàn thành' OR actual_validation_id IS NOT NULL),
         FOREIGN KEY(model_id) REFERENCES models(model_id) ON DELETE CASCADE,
         FOREIGN KEY(actual_validation_id) REFERENCES validation_history(validation_id),
         FOREIGN KEY(responsible_unit_id) REFERENCES units(unit_id)
@@ -175,33 +222,56 @@ def init_db():
         timestamp TEXT,
         details TEXT
     );
+    CREATE INDEX IF NOT EXISTS idx_models_risk_level ON models(risk_level);
     CREATE INDEX IF NOT EXISTS idx_plan_year ON validation_plan(plan_year);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_plan_actual_val_unique
+        ON validation_plan(actual_validation_id)
+        WHERE actual_validation_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_validation_model ON validation_history(model_version_id);
+    CREATE INDEX IF NOT EXISTS idx_validation_start_date ON validation_history(validation_start_date);
     CREATE INDEX IF NOT EXISTS idx_rec_model ON recommendations(model_id);
-    ''')
-    con.commit()
+'''
 
-    # ========================================================
-    # MIGRATION - Thêm Người khuyến nghị
-    # ========================================================
 
-    columns = [
-        row["name"]
-        for row in con.execute(
-            "PRAGMA table_info(recommendations)"
-        ).fetchall()
-    ]
+def init_db(db_path=None, enable_wal=True, allow_mutate_existing=False):
+    """
+    Khởi tạo schema chuẩn cho DB mới.
 
-    if "recommendation_by" not in columns:
-        con.execute(
-            """
-            ALTER TABLE recommendations
-            ADD COLUMN recommendation_by TEXT
-            """
+    Nguyên tắc bảo vệ dữ liệu POC gốc:
+    - Nếu DB đã có bảng và allow_mutate_existing=False, KHÔNG chạy ALTER/WAL/INDEX
+      để tránh ghi đè header hoặc nội dung file DB POC gốc.
+    - Các thao tác nâng cấp schema trên DB có dữ liệu phải thực hiện qua script
+      migration riêng (sau khi backup).
+    """
+    target = Path(db_path).resolve() if db_path is not None else get_db_path()
+    existed = target.exists() and target.stat().st_size > 0
+
+    if existed and not allow_mutate_existing:
+        con = connect(target)
+        try:
+            tables = con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+            if tables:
+                return False
+        finally:
+            con.close()
+
+    if is_protected_poc_db(target) and existed:
+        raise RuntimeError(
+            "Từ chối sửa đổi trực tiếp database POC gốc. "
+            "Hãy sao chép sang DB TEST/DEV trước khi chạy khởi tạo hoặc migration."
         )
 
-    con.commit()
-    con.close()
+    con = connect(target)
+    try:
+        if enable_wal:
+            con.execute("PRAGMA journal_mode = WAL")
+        con.executescript(CANONICAL_SCHEMA_SQL)
+        con.commit()
+        return True
+    finally:
+        con.close()
 
 
 def q(sql, params=(), one=False):
